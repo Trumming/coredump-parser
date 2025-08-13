@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Coredump解析结果</title>
+    <title>Coredump解析工具</title>
     <!-- 引入外部资源 -->
     <script src="https://cdn.tailwindcss.com"></script>
     <link href="https://cdn.jsdelivr.net/npm/font-awesome@4.7.0/css/font-awesome.min.css" rel="stylesheet">
@@ -38,6 +38,12 @@
             .thread-item-active {
                 @apply bg-primary/10 border-l-4 border-primary;
             }
+            .tab-active {
+                @apply text-primary border-primary;
+            }
+            .upload-area-active {
+                @apply border-primary bg-primary/5;
+            }
         }
     </style>
 </head>
@@ -66,9 +72,50 @@
             <h2 class="font-medium mb-4 flex items-center">
                 <i class="fa fa-upload text-primary mr-2"></i> 提交解析任务
             </h2>
-            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            
+            <!-- 标签切换 -->
+            <div class="border-b mb-4">
+                <div class="flex -mb-px">
+                    <button id="uploadTabBtn" class="tab-active py-2 px-4 border-b-2 font-medium text-sm">
+                        <i class="fa fa-file-o mr-1"></i>文件上传
+                    </button>
+                    <button id="urlTabBtn" class="py-2 px-4 border-b-2 border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300 font-medium text-sm">
+                        <i class="fa fa-link mr-1"></i>URL解析
+                    </button>
+                </div>
+            </div>
+            
+            <!-- 文件上传表单 -->
+            <div id="uploadForm" class="space-y-4">
+                <!-- Core文件上传 -->
                 <div>
-                    <label class="block text-sm text-gray-600 mb-1">Core文件URL</label>
+                    <label class="block text-sm text-gray-600 mb-1">Core文件 <span class="text-danger">*</span></label>
+                    <div id="coreUploadArea" class="border-2 border-dashed border-gray-300 rounded-lg p-6 text-center hover:border-primary transition-colors cursor-pointer">
+                        <input type="file" id="coreFileInput" accept=".core,.dump" class="hidden" />
+                        <i class="fa fa-file-code-o text-3xl text-gray-400 mb-2"></i>
+                        <p class="text-sm text-gray-500 mb-1">点击或拖拽Core文件到此处上传</p>
+                        <p class="text-xs text-gray-400">支持 .core, .dump 格式，最大500MB</p>
+                        <div id="coreFileInfo" class="mt-3 hidden"></div>
+                    </div>
+                </div>
+                
+                <!-- 符号文件上传 -->
+                <div>
+                    <label class="block text-sm text-gray-600 mb-1">符号文件（可选）</label>
+                    <div id="symbolUploadArea" class="border-2 border-dashed border-gray-300 rounded-lg p-6 text-center hover:border-primary transition-colors cursor-pointer">
+                        <input type="file" id="symbolFileInput" accept=".sym,.zip,.tar.gz,.tar.bz2" class="hidden" />
+                        <i class="fa fa-file-archive-o text-3xl text-gray-400 mb-2"></i>
+                        <p class="text-sm text-gray-500 mb-1">点击或拖拽符号文件到此处上传</p>
+                        <p class="text-xs text-gray-400">支持 .sym, .zip, .tar.gz 等格式</p>
+                        <div id="symbolFileInfo" class="mt-3 hidden"></div>
+                    </div>
+                </div>
+            </div>
+            
+            <!-- URL解析表单 -->
+            <div id="urlForm" class="hidden grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                    <label class="block text-sm text-gray-600 mb-1">Core文件URL <span class="text-danger">*</span></label>
                     <input type="text" id="coreUrl" class="w-full px-3 py-2 border rounded text-sm" 
                            placeholder="http://example.com/core.12345">
                 </div>
@@ -78,8 +125,9 @@
                            placeholder="http://example.com/symbols.zip">
                 </div>
             </div>
+            
             <div class="mt-4">
-                <button id="submitTask" class="bg-primary text-white px-4 py-2 rounded text-sm hover:bg-primary/90">
+                <button id="submitTask" class="bg-primary text-white px-4 py-2 rounded text-sm hover:bg-primary/90 disabled:bg-gray-300 disabled:cursor-not-allowed">
                     <i class="fa fa-play mr-1"></i> 开始解析
                 </button>
                 <div id="taskIdDisplay" class="hidden mt-2 text-sm text-info">
@@ -180,14 +228,42 @@
     </main>
 
     <script>
+        // 全局变量存储上传的文件
+        let uploadedFiles = {
+            core: null,
+            symbol: null
+        };
+
         // 页面加载完成后初始化
         document.addEventListener('DOMContentLoaded', () => {
             // 绑定事件
             bindEvents();
+            // 初始化按钮状态
+            updateSubmitButtonState();
         });
 
         // 绑定交互事件
         function bindEvents() {
+            // 标签切换事件
+            document.getElementById('uploadTabBtn').addEventListener('click', () => switchTab('upload'));
+            document.getElementById('urlTabBtn').addEventListener('click', () => switchTab('url'));
+            
+            // 文件上传区域点击事件
+            document.getElementById('coreUploadArea').addEventListener('click', () => {
+                document.getElementById('coreFileInput').click();
+            });
+            document.getElementById('symbolUploadArea').addEventListener('click', () => {
+                document.getElementById('symbolFileInput').click();
+            });
+            
+            // 文件选择事件
+            document.getElementById('coreFileInput').addEventListener('change', handleCoreFileSelect);
+            document.getElementById('symbolFileInput').addEventListener('change', handleSymbolFileSelect);
+            
+            // 拖放事件
+            setupDragAndDrop('coreUploadArea', handleCoreDrop);
+            setupDragAndDrop('symbolUploadArea', handleSymbolDrop);
+            
             // 提交解析任务
             document.getElementById('submitTask').addEventListener('click', submitParseTask);
             
@@ -230,24 +306,207 @@
                     this.innerHTML = '<i class="fa fa-chevron-up mr-1"></i> 折叠';
                 }
             });
+
+            // URL输入变化时更新按钮状态
+            document.getElementById('coreUrl').addEventListener('input', updateSubmitButtonState);
+        }
+
+        // 切换标签页
+        function switchTab(tabType) {
+            const uploadTabBtn = document.getElementById('uploadTabBtn');
+            const urlTabBtn = document.getElementById('urlTabBtn');
+            const uploadForm = document.getElementById('uploadForm');
+            const urlForm = document.getElementById('urlForm');
+            
+            if (tabType === 'upload') {
+                // 激活上传标签
+                uploadTabBtn.classList.add('tab-active');
+                urlTabBtn.classList.remove('tab-active');
+                urlTabBtn.classList.add('text-gray-500');
+                
+                // 显示上传表单，隐藏URL表单
+                uploadForm.classList.remove('hidden');
+                urlForm.classList.add('hidden');
+            } else {
+                // 激活URL标签
+                urlTabBtn.classList.add('tab-active');
+                uploadTabBtn.classList.remove('tab-active');
+                uploadTabBtn.classList.add('text-gray-500');
+                
+                // 显示URL表单，隐藏上传表单
+                urlForm.classList.remove('hidden');
+                uploadForm.classList.add('hidden');
+            }
+            
+            // 更新提交按钮状态
+            updateSubmitButtonState();
+        }
+
+        // 设置拖放功能
+        function setupDragAndDrop(elementId, dropHandler) {
+            const element = document.getElementById(elementId);
+            
+            // 拖入时
+            element.addEventListener('dragover', (e) => {
+                e.preventDefault();
+                element.classList.add('upload-area-active');
+            });
+            
+            // 拖出时
+            element.addEventListener('dragleave', () => {
+                element.classList.remove('upload-area-active');
+            });
+            
+            // 放置时
+            element.addEventListener('drop', (e) => {
+                e.preventDefault();
+                element.classList.remove('upload-area-active');
+                dropHandler(e.dataTransfer.files);
+            });
+        }
+
+        // 处理Core文件选择
+        function handleCoreFileSelect(e) {
+            if (e.target.files.length > 0) {
+                const file = e.target.files[0];
+                uploadedFiles.core = file;
+                displayFileInfo('coreFileInfo', file);
+                document.getElementById('coreUploadArea').classList.add('border-primary');
+                updateSubmitButtonState();
+            }
+        }
+
+        // 处理Symbol文件选择
+        function handleSymbolFileSelect(e) {
+            if (e.target.files.length > 0) {
+                const file = e.target.files[0];
+                uploadedFiles.symbol = file;
+                displayFileInfo('symbolFileInfo', file);
+                document.getElementById('symbolUploadArea').classList.add('border-primary');
+            }
+        }
+
+        // 处理Core文件拖放
+        function handleCoreDrop(files) {
+            if (files.length > 0) {
+                const file = files[0];
+                // 简单验证文件类型
+                if (file.name.endsWith('.core') || file.name.endsWith('.dump')) {
+                    uploadedFiles.core = file;
+                    displayFileInfo('coreFileInfo', file);
+                    document.getElementById('coreUploadArea').classList.add('border-primary');
+                    updateSubmitButtonState();
+                } else {
+                    alert('请上传 .core 或 .dump 格式的文件');
+                }
+            }
+        }
+
+        // 处理Symbol文件拖放
+        function handleSymbolDrop(files) {
+            if (files.length > 0) {
+                const file = files[0];
+                // 简单验证文件类型
+                const allowedExtensions = ['.sym', '.zip', '.tar.gz', '.tar.bz2'];
+                const isValid = allowedExtensions.some(ext => file.name.endsWith(ext));
+                
+                if (isValid) {
+                    uploadedFiles.symbol = file;
+                    displayFileInfo('symbolFileInfo', file);
+                    document.getElementById('symbolUploadArea').classList.add('border-primary');
+                } else {
+                    alert('请上传 .sym, .zip, .tar.gz 或 .tar.bz2 格式的文件');
+                }
+            }
+        }
+
+        // 显示文件信息
+        function displayFileInfo(elementId, file) {
+            const element = document.getElementById(elementId);
+            const fileSize = (file.size / (1024 * 1024)).toFixed(2); // MB
+            
+            element.innerHTML = `
+                <div class="flex items-center justify-between bg-gray-50 p-2 rounded">
+                    <div class="flex items-center">
+                        <i class="fa fa-file-o text-primary mr-2"></i>
+                        <div class="truncate max-w-[70%]">
+                            <p class="text-sm font-medium truncate">${file.name}</p>
+                            <p class="text-xs text-info">${fileSize} MB</p>
+                        </div>
+                    </div>
+                    <button class="text-danger hover:text-danger/80" onclick="removeFile('${elementId.split('FileInfo')[0]}')">
+                        <i class="fa fa-times"></i>
+                    </button>
+                </div>
+            `;
+            
+            element.classList.remove('hidden');
+        }
+
+        // 移除已选文件
+        function removeFile(fileType) {
+            if (fileType === 'core') {
+                uploadedFiles.core = null;
+                document.getElementById('coreFileInfo').classList.add('hidden');
+                document.getElementById('coreUploadArea').classList.remove('border-primary');
+                document.getElementById('coreFileInput').value = '';
+            } else if (fileType === 'symbol') {
+                uploadedFiles.symbol = null;
+                document.getElementById('symbolFileInfo').classList.add('hidden');
+                document.getElementById('symbolUploadArea').classList.remove('border-primary');
+                document.getElementById('symbolFileInput').value = '';
+            }
+            updateSubmitButtonState();
+        }
+
+        // 更新提交按钮状态
+        function updateSubmitButtonState() {
+            const submitBtn = document.getElementById('submitTask');
+            const isUploadTabActive = !document.getElementById('uploadForm').classList.contains('hidden');
+            
+            if (isUploadTabActive) {
+                // 上传标签页：检查是否选择了core文件
+                submitBtn.disabled = !uploadedFiles.core;
+            } else {
+                // URL标签页：检查core URL是否填写
+                const coreUrl = document.getElementById('coreUrl').value.trim();
+                submitBtn.disabled = coreUrl === '';
+            }
         }
 
         // 提交解析任务
         async function submitParseTask() {
-            const coreUrl = document.getElementById('coreUrl').value;
-            const symbolUrl = document.getElementById('symbolUrl').value;
-            
-            if (!coreUrl || !symbolUrl) {
-                alert('请填写Core文件和符号文件URL');
-                return;
-            }
+            const isUploadTabActive = !document.getElementById('uploadForm').classList.contains('hidden');
             
             try {
-                const response = await fetch('/parse_coredump', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ core_url: coreUrl, symbol_url: symbolUrl })
-                });
+                let response;
+                
+                if (isUploadTabActive) {
+                    // 文件上传方式
+                    const formData = new FormData();
+                    formData.append('core_file', uploadedFiles.core);
+                    console.log('添加Core文件:', uploadedFiles.core.name);
+
+                    if (uploadedFiles.symbol) {
+                        formData.append('symbol_file', uploadedFiles.symbol);
+			console.log('添加符号文件:', uploadedFiles.symbol.name);
+                    }
+                    
+                    response = await fetch('/upload_coredump', {
+                        method: 'POST',
+                        body: formData
+                    });
+                } else {
+                    // URL解析方式
+                    const coreUrl = document.getElementById('coreUrl').value.trim();
+                    const symbolUrl = document.getElementById('symbolUrl').value.trim();
+                    
+                    response = await fetch('/parse_coredump', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ core_url: coreUrl, symbol_url: symbolUrl })
+                    });
+                }
                 
                 const result = await response.json();
                 if (!response.ok) throw new Error(result.error || '提交任务失败');
@@ -287,6 +546,8 @@
                 if (!response.ok) throw new Error('获取结果失败');
                 
                 const data = await response.json();
+		console.log('后端返回的完整数据:', data);  // 调试：在控制台打印数据
+                console.log('原始输出内容:', data.raw_output);  // 确认raw_output存在
                 renderAllData(data);
                 return data;
                 
@@ -307,11 +568,11 @@
             // 渲染元数据
             renderMetadata(data);
             // 渲染调用栈
-            renderBacktrace(data.backtrace);
+            renderBacktrace(data.result.backtrace);
             // 渲染线程
-            renderThreads(data.threads);
+            renderThreads(data.result.threads);
             // 渲染原始输出
-            renderRawOutput(data.raw_output);
+            renderRawOutput(data.result.raw_output);
             // 设置交互式按钮
             setupInteractiveBtn(data.interactive_url);
         }
@@ -320,9 +581,9 @@
         function renderMetadata(data) {
             document.getElementById('taskId').textContent = data.task_id;
             document.getElementById('coreFile').textContent = data.metadata.core_file;
-            document.getElementById('symbolFile').textContent = data.metadata.symbol_file;
+            document.getElementById('symbolFile').textContent = data.metadata.symbol_file || '未提供';
             document.getElementById('timestamp').textContent = formatDate(data.timestamp);
-            document.getElementById('gdbVersion').textContent = `GDB: ${data.metadata.gdb_version}`;
+            document.getElementById('gdbVersion').textContent = `GDB: ${data.metadata.gdb_version || '未知'}`;
             
             // 状态徽章
             const statusBadge = document.getElementById('statusBadge');
@@ -334,6 +595,10 @@
                 case 'failed':
                     statusBadge.className = 'inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-800';
                     statusBadge.innerHTML = '<i class="fa fa-times-circle mr-1"></i> 解析失败';
+                    // 显示错误信息
+                    if (data.error) {
+                        alert('解析失败: ' + data.error);
+                    }
                     break;
                 case 'processing':
                     statusBadge.className = 'inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-yellow-100 text-yellow-800';
@@ -367,7 +632,7 @@
                         <span class="text-xs text-info font-mono">${frame.address}</span>
                     </div>
                     <div class="ml-8 text-sm text-info mb-2">
-                        <i class="fa fa-file-code-o mr-1"></i>${frame.file}:${frame.line}
+                        <i class="fa fa-file-code-o mr-1"></i>${frame.file || '未知文件'}:${frame.line || '未知行号'}
                     </div>
                 `;
                 
@@ -418,7 +683,7 @@
                     <div class="flex justify-between items-center">
                         <div>
                             <p class="font-medium">线程 ${thread.thread_id}</p>
-                            <p class="text-xs text-info">LWP: ${thread.lwp_id}</p>
+                            <p class="text-xs text-info">LWP: ${thread.lwp_id || '未知'}</p>
                         </div>
                         <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${statusClass}">
                             ${thread.status}
@@ -459,7 +724,7 @@
             header.className = 'p-2 border-b mb-2';
             header.innerHTML = `
                 <h3 class="font-medium">线程 ${thread.thread_id} 的调用栈</h3>
-                <p class="text-xs text-info">LWP: ${thread.lwp_id} | 状态: ${thread.status}</p>
+                <p class="text-xs text-info">LWP: ${thread.lwp_id || '未知'} | 状态: ${thread.status}</p>
             `;
             container.appendChild(header);
             
@@ -476,7 +741,7 @@
                         <span class="text-xs text-info font-mono">${frame.address}</span>
                     </div>
                     <div class="ml-8 text-sm text-info">
-                        <i class="fa fa-file-code-o mr-1"></i>${frame.file}:${frame.line}
+                        <i class="fa fa-file-code-o mr-1"></i>${frame.file || '未知文件'}:${frame.line || '未知行号'}
                     </div>
                 `;
                 container.appendChild(frameEl);
@@ -518,6 +783,10 @@
                 second: '2-digit'
             });
         }
+
+        // 暴露removeFile函数到全局，供HTML中的onclick调用
+        window.removeFile = removeFile;
     </script>
 </body>
 </html>
+

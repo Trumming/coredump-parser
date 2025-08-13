@@ -1,10 +1,10 @@
 package main
 
 import (
-	"context"
 	"coredump-parser/config"
 	"coredump-parser/handler"
 	"coredump-parser/util"
+	"context"
 	"embed"
 	"io/fs"
 	"net/http"
@@ -50,6 +50,7 @@ func main() {
 
 	// 注册API路由
 	r.GET("/health", handler.HealthCheck)
+	r.POST("/upload_coredump", handler.UploadCoreDump) // 添加文件上传路由
 	r.POST("/parse_coredump", handler.ParseCoreDump)
 	r.GET("/task_result/:task_id", handler.GetTaskResult)
 	r.POST("/start_interactive/:task_id", handler.StartInteractive)
@@ -61,11 +62,10 @@ func main() {
 	if err != nil {
 		util.Fatal("无法获取web资源: %v", err)
 	}
-	// r.StaticFS("/", http.FS(webFS))
 	staticHandler := http.StripPrefix("/web", http.FileServer(http.FS(webContent)))
 	r.GET("/web/*filepath", gin.WrapH(staticHandler))
 
-	// 添加根路径重定向到web首页
+	// 根路径重定向到web首页
 	r.GET("/", func(c *gin.Context) {
 		c.Redirect(http.StatusPermanentRedirect, "/web/index.html")
 	})
