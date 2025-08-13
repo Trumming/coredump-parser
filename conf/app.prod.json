@@ -1,0 +1,6 @@
+{
+  "server_port": "5008",
+  "env": "production",
+  "log_path": "/var/log/coredump_parser.log",
+  "temp_dir": "/var/log/coredump"
+}

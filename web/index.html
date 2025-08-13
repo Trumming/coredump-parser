@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Coredump解析结果</title>
+    <!-- 引入外部资源 -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://cdn.jsdelivr.net/npm/font-awesome@4.7.0/css/font-awesome.min.css" rel="stylesheet">
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.7.0/highlight.min.js"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.7.0/styles/atom-one-dark.min.css">
+    
+    <!-- Tailwind配置 -->
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    colors: {
+                        primary: '#165DFF',
+                        secondary: '#36CFC9',
+                        danger: '#F53F3F',
+                        warning: '#FF7D00',
+                        info: '#86909C',
+                    },
+                    fontFamily: {
+                        mono: ['Consolas', 'Monaco', 'monospace']
+                    }
+                }
+            }
+        }
+    </script>
+    
+    <style type="text/tailwindcss">
+        @layer utilities {
+            .stack-frame-hover {
+                @apply transition-all duration-200 hover:bg-primary/5 hover:border-l-4 hover:border-primary;
+            }
+            .thread-item-active {
+                @apply bg-primary/10 border-l-4 border-primary;
+            }
+        }
+    </style>
+</head>
+<body class="bg-gray-50">
+    <!-- 顶部导航 -->
+    <nav class="bg-white shadow-sm sticky top-0 z-10">
+        <div class="container mx-auto px-4 py-3 flex justify-between items-center">
+            <div class="flex items-center space-x-2">
+                <i class="fa fa-bug text-danger text-xl"></i>
+                <h1 class="text-lg font-semibold">Coredump解析工具</h1>
+            </div>
+            <div class="flex items-center space-x-4">
+                <button id="refreshBtn" class="flex items-center text-sm text-primary hover:text-primary/80">
+                    <i class="fa fa-refresh mr-1"></i> 刷新
+                </button>
+                <button id="interactiveBtn" class="hidden items-center text-sm bg-primary text-white px-3 py-1.5 rounded hover:bg-primary/90">
+                    <i class="fa fa-terminal mr-1"></i> 交互式GDB
+                </button>
+            </div>
+        </div>
+    </nav>
+
+    <main class="container mx-auto px-4 py-6">
+        <!-- 解析表单 -->
+        <div class="bg-white rounded-lg shadow-sm p-4 mb-6">
+            <h2 class="font-medium mb-4 flex items-center">
+                <i class="fa fa-upload text-primary mr-2"></i> 提交解析任务
+            </h2>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                    <label class="block text-sm text-gray-600 mb-1">Core文件URL</label>
+                    <input type="text" id="coreUrl" class="w-full px-3 py-2 border rounded text-sm" 
+                           placeholder="http://example.com/core.12345">
+                </div>
+                <div>
+                    <label class="block text-sm text-gray-600 mb-1">符号文件URL</label>
+                    <input type="text" id="symbolUrl" class="w-full px-3 py-2 border rounded text-sm" 
+                           placeholder="http://example.com/symbols.zip">
+                </div>
+            </div>
+            <div class="mt-4">
+                <button id="submitTask" class="bg-primary text-white px-4 py-2 rounded text-sm hover:bg-primary/90">
+                    <i class="fa fa-play mr-1"></i> 开始解析
+                </button>
+                <div id="taskIdDisplay" class="hidden mt-2 text-sm text-info">
+                    <i class="fa fa-info-circle mr-1"></i> 任务ID: <span id="taskIdValue"></span>
+                </div>
+            </div>
+        </div>
+
+        <!-- 任务信息栏 -->
+        <div id="metadata" class="bg-white rounded-lg shadow-sm p-4 mb-6 hidden">
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div class="col-span-1 md:col-span-2">
+                    <div class="flex flex-wrap gap-4">
+                        <div>
+                            <p class="text-xs text-info">任务ID</p>
+                            <p id="taskId" class="font-mono text-sm truncate max-w-xs"></p>
+                        </div>
+                        <div>
+                            <p class="text-xs text-info">Core文件</p>
+                            <p id="coreFile" class="text-sm truncate max-w-xs"></p>
+                        </div>
+                        <div>
+                            <p class="text-xs text-info">符号文件</p>
+                            <p id="symbolFile" class="text-sm truncate max-w-xs"></p>
+                        </div>
+                        <div>
+                            <p class="text-xs text-info">解析时间</p>
+                            <p id="timestamp" class="text-sm"></p>
+                        </div>
+                    </div>
+                </div>
+                <div class="flex items-center justify-end">
+                    <span id="statusBadge" class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium"></span>
+                    <span id="gdbVersion" class="ml-4 text-xs text-info"></span>
+                </div>
+            </div>
+        </div>
+
+        <!-- 核心内容区（调用栈 + 线程） -->
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-6">
+            <!-- 调用栈面板 -->
+            <div class="lg:col-span-1 bg-white rounded-lg shadow-sm overflow-hidden hidden" id="backtracePanel">
+                <div class="border-b px-4 py-3 flex justify-between items-center">
+                    <h2 class="font-medium flex items-center">
+                        <i class="fa fa-code-fork text-primary mr-2"></i> 主调用栈
+                    </h2>
+                    <span id="backtraceCount" class="text-xs bg-gray-100 px-2 py-1 rounded-full"></span>
+                </div>
+                <div id="backtraceContainer" class="max-h-[500px] overflow-y-auto p-2">
+                    <div class="flex items-center justify-center h-32 text-info">
+                        <i class="fa fa-spinner fa-spin mr-2"></i> 加载调用栈...
+                    </div>
+                </div>
+            </div>
+
+            <!-- 线程面板 -->
+            <div class="lg:col-span-2 bg-white rounded-lg shadow-sm overflow-hidden hidden" id="threadsPanel">
+                <div class="border-b px-4 py-3 flex justify-between items-center">
+                    <h2 class="font-medium flex items-center">
+                        <i class="fa fa-sitemap text-secondary mr-2"></i> 线程信息
+                    </h2>
+                    <span id="threadCount" class="text-xs bg-gray-100 px-2 py-1 rounded-full"></span>
+                </div>
+                <div class="grid grid-cols-1 md:grid-cols-4 h-[500px]">
+                    <!-- 线程列表 -->
+                    <div class="md:col-span-1 border-r overflow-y-auto" id="threadList">
+                        <!-- 线程列表将动态生成 -->
+                    </div>
+                    <!-- 线程详情 -->
+                    <div class="md:col-span-3 overflow-y-auto p-2" id="threadDetail">
+                        <div class="flex items-center justify-center h-full text-info">
+                            <p>请选择一个线程查看详情</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 原始输出区域 -->
+        <div class="bg-white rounded-lg shadow-sm overflow-hidden mb-6 hidden" id="rawOutputPanel">
+            <div class="border-b px-4 py-3 flex justify-between items-center">
+                <h2 class="font-medium flex items-center">
+                    <i class="fa fa-terminal text-gray-700 mr-2"></i> GDB原始输出
+                </h2>
+                <div class="flex items-center space-x-2">
+                    <button id="copyRawBtn" class="text-xs text-primary hover:text-primary/80">
+                        <i class="fa fa-copy mr-1"></i> 复制
+                    </button>
+                    <button id="toggleRawBtn" class="text-xs text-info hover:text-info/80">
+                        <i class="fa fa-chevron-up mr-1"></i> 折叠
+                    </button>
+                </div>
+            </div>
+            <div id="rawOutputContainer" class="max-h-[300px] overflow-y-auto">
+                <pre class="m-0 p-4 bg-gray-50 font-mono text-xs"><code id="rawOutput" class="language-text"></code></pre>
+            </div>
+        </div>
+    </main>
+
+    <script>
+        // 页面加载完成后初始化
+        document.addEventListener('DOMContentLoaded', () => {
+            // 绑定事件
+            bindEvents();
+        });
+
+        // 绑定交互事件
+        function bindEvents() {
+            // 提交解析任务
+            document.getElementById('submitTask').addEventListener('click', submitParseTask);
+            
+            // 刷新按钮
+            document.getElementById('refreshBtn').addEventListener('click', () => {
+                const taskId = document.getElementById('taskIdValue').textContent;
+                if (taskId) {
+                    fetchTaskResult(taskId);
+                } else {
+                    alert('请先提交解析任务');
+                }
+            });
+            
+            // 复制原始输出
+            document.getElementById('copyRawBtn').addEventListener('click', () => {
+                const rawOutput = document.getElementById('rawOutput').textContent;
+                navigator.clipboard.writeText(rawOutput).then(() => {
+                    alert('原始输出已复制到剪贴板');
+                }).catch(err => {
+                    console.error('复制失败:', err);
+                });
+            });
+            
+            // 折叠/展开原始输出
+            document.getElementById('toggleRawBtn').addEventListener('click', function() {
+                const container = document.getElementById('rawOutputContainer');
+                const icon = this.querySelector('i');
+                
+                if (container.classList.contains('max-h-[300px]')) {
+                    container.classList.remove('max-h-[300px]');
+                    container.classList.add('max-h-[100px]');
+                    icon.classList.remove('fa-chevron-up');
+                    icon.classList.add('fa-chevron-down');
+                    this.innerHTML = '<i class="fa fa-chevron-down mr-1"></i> 展开';
+                } else {
+                    container.classList.remove('max-h-[100px]');
+                    container.classList.add('max-h-[300px]');
+                    icon.classList.remove('fa-chevron-down');
+                    icon.classList.add('fa-chevron-up');
+                    this.innerHTML = '<i class="fa fa-chevron-up mr-1"></i> 折叠';
+                }
+            });
+        }
+
+        // 提交解析任务
+        async function submitParseTask() {
+            const coreUrl = document.getElementById('coreUrl').value;
+            const symbolUrl = document.getElementById('symbolUrl').value;
+            
+            if (!coreUrl || !symbolUrl) {
+                alert('请填写Core文件和符号文件URL');
+                return;
+            }
+            
+            try {
+                const response = await fetch('/parse_coredump', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ core_url: coreUrl, symbol_url: symbolUrl })
+                });
+                
+                const result = await response.json();
+                if (!response.ok) throw new Error(result.error || '提交任务失败');
+                
+                // 显示任务ID
+                document.getElementById('taskIdDisplay').classList.remove('hidden');
+                document.getElementById('taskIdValue').textContent = result.task_id;
+                
+                // 开始轮询结果
+                startPollingResult(result.task_id);
+                
+            } catch (error) {
+                alert('提交失败: ' + error.message);
+                console.error('提交任务错误:', error);
+            }
+        }
+
+        // 轮询任务结果
+        function startPollingResult(taskId) {
+            const interval = setInterval(async () => {
+                try {
+                    const result = await fetchTaskResult(taskId);
+                    if (result.status === 'completed' || result.status === 'failed') {
+                        clearInterval(interval);
+                    }
+                } catch (error) {
+                    console.error('轮询错误:', error);
+                    clearInterval(interval);
+                }
+            }, 3000);
+        }
+
+        // 获取任务结果
+        async function fetchTaskResult(taskId) {
+            try {
+                const response = await fetch(`/task_result/${taskId}`);
+                if (!response.ok) throw new Error('获取结果失败');
+                
+                const data = await response.json();
+                renderAllData(data);
+                return data;
+                
+            } catch (error) {
+                console.error('获取结果错误:', error);
+                throw error;
+            }
+        }
+
+        // 渲染所有数据
+        function renderAllData(data) {
+            // 显示结果面板
+            document.getElementById('metadata').classList.remove('hidden');
+            document.getElementById('backtracePanel').classList.remove('hidden');
+            document.getElementById('threadsPanel').classList.remove('hidden');
+            document.getElementById('rawOutputPanel').classList.remove('hidden');
+            
+            // 渲染元数据
+            renderMetadata(data);
+            // 渲染调用栈
+            renderBacktrace(data.backtrace);
+            // 渲染线程
+            renderThreads(data.threads);
+            // 渲染原始输出
+            renderRawOutput(data.raw_output);
+            // 设置交互式按钮
+            setupInteractiveBtn(data.interactive_url);
+        }
+
+        // 渲染元数据
+        function renderMetadata(data) {
+            document.getElementById('taskId').textContent = data.task_id;
+            document.getElementById('coreFile').textContent = data.metadata.core_file;
+            document.getElementById('symbolFile').textContent = data.metadata.symbol_file;
+            document.getElementById('timestamp').textContent = formatDate(data.timestamp);
+            document.getElementById('gdbVersion').textContent = `GDB: ${data.metadata.gdb_version}`;
+            
+            // 状态徽章
+            const statusBadge = document.getElementById('statusBadge');
+            switch(data.status) {
+                case 'completed':
+                    statusBadge.className = 'inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800';
+                    statusBadge.innerHTML = '<i class="fa fa-check-circle mr-1"></i> 解析完成';
+                    break;
+                case 'failed':
+                    statusBadge.className = 'inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-800';
+                    statusBadge.innerHTML = '<i class="fa fa-times-circle mr-1"></i> 解析失败';
+                    break;
+                case 'processing':
+                    statusBadge.className = 'inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-yellow-100 text-yellow-800';
+                    statusBadge.innerHTML = '<i class="fa fa-spinner fa-spin mr-1"></i> 处理中';
+                    break;
+            }
+        }
+
+        // 渲染主调用栈
+        function renderBacktrace(backtrace) {
+            const container = document.getElementById('backtraceContainer');
+            container.innerHTML = '';
+            
+            document.getElementById('backtraceCount').textContent = `共 ${backtrace?.length || 0} 帧`;
+            
+            if (!backtrace || backtrace.length === 0) {
+                container.innerHTML = '<div class="p-4 text-center text-info">无调用栈信息</div>';
+                return;
+            }
+            
+            backtrace.forEach(frame => {
+                const frameEl = document.createElement('div');
+                frameEl.className = 'p-3 border-b last:border-0 stack-frame-hover';
+                
+                let frameHtml = `
+                    <div class="flex justify-between items-start mb-2">
+                        <div>
+                            <span class="inline-block w-6 h-6 rounded-full bg-primary/10 text-primary text-xs flex items-center justify-center mr-2">${frame.frame}</span>
+                            <span class="font-medium">${frame.function}</span>
+                        </div>
+                        <span class="text-xs text-info font-mono">${frame.address}</span>
+                    </div>
+                    <div class="ml-8 text-sm text-info mb-2">
+                        <i class="fa fa-file-code-o mr-1"></i>${frame.file}:${frame.line}
+                    </div>
+                `;
+                
+                // 函数参数
+                if (frame.arguments && frame.arguments.length > 0) {
+                    frameHtml += `
+                        <div class="ml-8 mt-2 bg-gray-50 rounded p-2 text-xs">
+                            <p class="text-info mb-1">参数:</p>
+                            <ul class="space-y-1">
+                                ${frame.arguments.map(arg => `
+                                    <li><span class="text-primary">${arg.name}</span> = ${arg.value}</li>
+                                `).join('')}
+                            </ul>
+                        </div>
+                    `;
+                }
+                
+                frameEl.innerHTML = frameHtml;
+                container.appendChild(frameEl);
+            });
+        }
+
+        // 渲染线程信息
+        function renderThreads(threads) {
+            const listContainer = document.getElementById('threadList');
+            const detailContainer = document.getElementById('threadDetail');
+            
+            document.getElementById('threadCount').textContent = `共 ${threads?.length || 0} 个线程`;
+            
+            listContainer.innerHTML = '';
+            if (!threads || threads.length === 0) {
+                listContainer.innerHTML = '<div class="p-4 text-center text-info">无线程信息</div>';
+                return;
+            }
+            
+            // 渲染线程列表
+            threads.forEach((thread, index) => {
+                const threadItem = document.createElement('div');
+                threadItem.className = `p-3 border-b last:border-0 hover:bg-gray-50 cursor-pointer transition-colors ${index === 0 ? 'thread-item-active' : ''}`;
+                threadItem.dataset.threadId = thread.thread_id;
+                
+                // 线程状态样式
+                let statusClass = 'bg-gray-100 text-gray-800';
+                if (thread.status === 'Crashing') statusClass = 'bg-red-100 text-red-800';
+                else if (thread.status === 'Running') statusClass = 'bg-green-100 text-green-800';
+                
+                threadItem.innerHTML = `
+                    <div class="flex justify-between items-center">
+                        <div>
+                            <p class="font-medium">线程 ${thread.thread_id}</p>
+                            <p class="text-xs text-info">LWP: ${thread.lwp_id}</p>
+                        </div>
+                        <span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${statusClass}">
+                            ${thread.status}
+                        </span>
+                    </div>
+                `;
+                
+                threadItem.addEventListener('click', () => {
+                    // 切换激活状态
+                    document.querySelectorAll('#threadList > div').forEach(el => {
+                        el.classList.remove('thread-item-active');
+                    });
+                    threadItem.classList.add('thread-item-active');
+                    
+                    // 渲染线程详情
+                    renderThreadDetail(thread, detailContainer);
+                });
+                
+                listContainer.appendChild(threadItem);
+            });
+            
+            // 默认显示第一个线程的详情
+            if (threads.length > 0) {
+                renderThreadDetail(threads[0], detailContainer);
+            }
+        }
+
+        // 渲染线程详情
+        function renderThreadDetail(thread, container) {
+            container.innerHTML = '';
+            
+            if (!thread.backtrace || thread.backtrace.length === 0) {
+                container.innerHTML = '<div class="p-4 text-center text-info">无该线程的调用栈信息</div>';
+                return;
+            }
+            
+            const header = document.createElement('div');
+            header.className = 'p-2 border-b mb-2';
+            header.innerHTML = `
+                <h3 class="font-medium">线程 ${thread.thread_id} 的调用栈</h3>
+                <p class="text-xs text-info">LWP: ${thread.lwp_id} | 状态: ${thread.status}</p>
+            `;
+            container.appendChild(header);
+            
+            // 渲染线程的调用栈
+            thread.backtrace.forEach(frame => {
+                const frameEl = document.createElement('div');
+                frameEl.className = 'p-3 border-b last:border-0 stack-frame-hover';
+                frameEl.innerHTML = `
+                    <div class="flex justify-between items-start mb-2">
+                        <div>
+                            <span class="inline-block w-6 h-6 rounded-full bg-secondary/10 text-secondary text-xs flex items-center justify-center mr-2">${frame.frame}</span>
+                            <span class="font-medium">${frame.function}</span>
+                        </div>
+                        <span class="text-xs text-info font-mono">${frame.address}</span>
+                    </div>
+                    <div class="ml-8 text-sm text-info">
+                        <i class="fa fa-file-code-o mr-1"></i>${frame.file}:${frame.line}
+                    </div>
+                `;
+                container.appendChild(frameEl);
+            });
+        }
+
+        // 渲染原始输出
+        function renderRawOutput(rawOutput) {
+            const rawOutputEl = document.getElementById('rawOutput');
+            rawOutputEl.textContent = rawOutput || '无原始输出';
+            hljs.highlightElement(rawOutputEl);
+        }
+
+        // 设置交互式GDB按钮
+        function setupInteractiveBtn(interactiveUrl) {
+            const btn = document.getElementById('interactiveBtn');
+            if (interactiveUrl) {
+                btn.classList.remove('hidden');
+                btn.classList.add('flex');
+                btn.addEventListener('click', () => {
+                    window.open(interactiveUrl, '_blank', 'width=1024,height=768');
+                });
+            } else {
+                btn.classList.add('hidden');
+                btn.classList.remove('flex');
+            }
+        }
+
+        // 格式化日期
+        function formatDate(isoString) {
+            if (!isoString) return '';
+            const date = new Date(isoString);
+            return date.toLocaleString('zh-CN', {
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit',
+                hour: '2-digit',
+                minute: '2-digit',
+                second: '2-digit'
+            });
+        }
+    </script>
+</body>
+</html>
